@@ -150,10 +150,10 @@ class ActionsTest(unittest.TestCase):
         case = '<testcase classname="p" name="{}" time="1">{}</testcase>'.format
         page = self.index_page(
             '<testsuites><testsuite><properties><property name="go.version" value="go1.26"/></properties>'
-            + case("TestFlaky", fail) + case("TestFlaky", "") + "</testsuite></testsuites>")
-        self.assertIn("Failed tests (0)", page)
+            + case("TestFlaky", fail) + case("TestBroken", fail) + case("TestFlaky", "") + "</testsuite></testsuites>")
+        self.assertIn("Failed tests (1)", page)
         self.assertIn('rspec/0</a></td><td>TestFlaky</td>', page.split("Retried, then passed (")[1])
-        self.assertIn("<div>Tests</div><b>1</b>", page)
+        self.assertIn("<div>Tests</div><b>2</b>", page)
         page = self.index_page(
             '<testsuites><testsuite><properties><property name="go.version" value="go1.26"/></properties>'
             + case("TestBroken", fail) * 3 + "</testsuite></testsuites>")

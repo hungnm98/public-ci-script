@@ -140,7 +140,7 @@ def main():
                 scenario = match.group(1) if match else None
             elif re.fullmatch(r"capybara/(?!log/).+\.png", rest, re.S):
                 scenario = os.path.basename(rest)[:-len(".png")]
-            if scenario and scenario not in s["retried"]:
+            if scenario and s["failed"] == 0 and scenario not in s["retried"]:
                 s["retried"].append(scenario)
 
     suites = {}
@@ -157,7 +157,7 @@ def main():
     for suite, folders in suites.items():
         items = [shards[f] for f in folders]
         failed = total("failed", items)
-        retried = sum(len(s["retried"]) for s in items if s["failed"] == 0)
+        retried = sum(len(s["retried"]) for s in items)
         chips = ""
         for folder in folders:
             s = shards[folder]
@@ -179,7 +179,7 @@ def main():
         for folders in suites.values() for folder in folders for f in shards[folder]["failures"]]
     retried_rows = [
         f"<tr><td>{link(folder, folder)}</td><td>{esc(name)}</td></tr>"
-        for folders in suites.values() for folder in folders if shards[folder]["failed"] == 0
+        for folders in suites.values() for folder in folders
         for name in shards[folder]["retried"]]
 
     env = os.environ.get
