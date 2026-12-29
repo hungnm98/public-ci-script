@@ -1,0 +1,57 @@
+name: MinIO cache
+description: Restore and save repository caches in the existing MinIO S3-compatible bucket
+
+inputs:
+  operation:
+    description: restore, save, or restore-save
+    required: true
+  path:
+    description: Directory to restore or archive
+    required: true
+  key:
+    description: Cache key without the GitHub Actions namespace
+    required: true
+  scope:
+    description: Cache lifetime scope, either lts or sts
+    required: false
+    default: lts
+  archive-name:
+    description: Optional stable archive filename without the tgz suffix
+    required: false
+    default: ""
+  bucket:
+    description: MinIO bucket name; defaults to the MINIO_BUCKET environment variable
+    required: false
+    default: ""
+  namespace:
+    description: Optional namespace prepended before the CircleCI-compatible cache scope
+    required: false
+    default: ""
+  overwrite:
+    description: Replace an existing cache object; intended only for timing manifests
+    required: false
+    default: "false"
+
+outputs:
+  cache-hit:
+    description: true when an archive was restored
+    value: ${{ steps.cache.outputs['cache-hit'] }}
+  cache-key:
+    description: Fully qualified cache key
+    value: ${{ steps.cache.outputs['cache-key'] }}
+
+runs:
+  using: composite
+  steps:
+    - id: cache
+      shell: bash
+      env:
+        INPUT_OPERATION: ${{ inputs.operation }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_SCOPE: ${{ inputs.scope }}
+        INPUT_ARCHIVE_NAME: ${{ inputs['archive-name'] }}
+        INPUT_BUCKET: ${{ inputs.bucket }}
+        INPUT_NAMESPACE: ${{ inputs.namespace }}
+        INPUT_OVERWRITE: ${{ inputs.overwrite }}
+      run: "${GITHUB_ACTION_PATH}/cache.sh"
