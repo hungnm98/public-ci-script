@@ -42,6 +42,8 @@ def failure_message(testcase, problem):
         return message
     # Cucumber repeats the steps first and puts the error after "Message:".
     text = (problem.text or "").split("\nMessage:\n")[-1]
+    # Go mixes the program's log with the error, which starts at the last "x_test.go:12: ".
+    text = re.split(r"\n(?=\s*\w+_test\.go:\d+: )", text)[-1]
     lines = [line.strip() for line in text.splitlines()]
     lines = [line for line in lines if line and not line.startswith(("=== ", "--- ", "at "))]
     return "\n".join(lines[:6])[:600] or message

@@ -167,6 +167,37 @@ class ActionsTest(unittest.TestCase):
     def test_time_with_thousands_separator(self):
         self.assertIn("21m", self.index_page('<testsuite><testcase name="slow" time="1,234.5"/></testsuite>'))
 
+    def shard_page(self, junit):
+        (self.dir / "results/rspec.xml").write_text(junit)
+        self.assertNotIn("::warning", self.publish().stdout)
+        return (self.dir / "s3" / RUN / "rspec/0/index.html").read_text()
+
+    def test_shard_page_lists_every_test(self):
+        page = self.shard_page(
+            '<testsuites><testsuite name="m.io/app/a"><testcase name="TestOK" time="0.5"/><testcase name="TestSkip" time="0">'
+            '<skipped message="later"/></testcase></testsuite><testsuite name="m.io/app/b"><testcase name="TestBad" time="1">'
+            '<failure message="Failed">=== RUN TestBad\nlog line\n    b_test.go:9: want &lt;1&gt;\n--- FAIL: TestBad</failure>'
+            '</testcase></testsuite></testsuites>')
+        self.assertIn("Tests (3)", page)
+        self.assertIn("1 failed · 1 skipped · 1 passed", page)
+        # The failing package is first and open, without the common module path.
+        self.assertIn('<details class="group" open><summary>b ', page)
+        self.assertLess(page.index("<summary>b "), page.index("<summary>a "))
+        self.assertIn('<div class="msg">b_test.go:9: want &lt;1&gt;</div>', page)
+        self.assertIn("log line", page)
+        self.assertIn('<div class="msg">later</div>', page)
+
+    def test_shard_page_lists_tests_outside_a_suite(self):
+        self.assertIn("Tests (1)", self.shard_page('<testsuites><testcase name="node" time="0.1"/></testsuites>'))
+
+    def test_shard_page_marks_go_reruns(self):
+        page = self.shard_page(
+            '<testsuites><testsuite name="p"><properties><property name="go.version" value="go1.26"/></properties>'
+            '<testcase classname="p" name="T" time="1"><failure message="Failed">x</failure></testcase>'
+            '<testcase classname="p" name="T" time="1"/></testsuite></testsuites>')
+        self.assertIn("Tests (1)", page)
+        self.assertIn('<td class="retried">retried</td>', page)
+
     def cache(self, operation, path, **env):
         (self.dir / "output").unlink(missing_ok=True)
         result = self.run_action("minio-cache", "cache.sh", **{

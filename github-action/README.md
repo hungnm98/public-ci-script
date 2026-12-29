@@ -4,7 +4,7 @@ Shared composite actions that keep test reports and dependency caches in MinIO.
 
 | Action | Use |
 |---|---|
-| `minio-artifacts` | in every test job or shard: publish one page with failures first, screenshots and HTML reports inline, all files linked |
+| `minio-artifacts` | in every test job or shard: publish one page with failure screenshots, every JUnit test with its state, time and error (searchable), HTML reports inline, all files linked |
 | `minio-artifacts-index` | in one job after all tests: publish one page for the run with totals per suite, failed and retried tests, links to every shard |
 | `minio-cache` | restore and save a directory, such as gems, `node_modules` or the Go module cache |
 
@@ -37,6 +37,7 @@ any tool that writes it works:
 | Other files | Shard page | Run page |
 |---|---|---|
 | `*.html` (Cucumber, RSpec, `go tool cover -html`) | shown inline | not read |
+| JUnit `*.xml` | every test, by package or file, failures first | totals and failed tests |
 | Images below `capybara/`, and Detox folders marked with `✗` | shown first, as failures | listed as retried when the shard has no failed test |
 | Other images, logs, text, any other file | linked under *All files* | not read |
 | `cucumber.json`, `go test -json`, coverage data | linked under *All files* | not read; convert test results to JUnit |

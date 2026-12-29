@@ -1,20 +1,16 @@
-"""Write index.html into a directory: failures first, images inline, reports embedded, every file linked.
+"""Write index.html into a directory: failures first, images inline, every JUnit test, reports embedded,
+every file linked.
 
 Usage: python3 index.py DIR TITLE   (standard library only; run with PYTHONUTF8=1 on non-UTF-8 locales)
 """
 import os
 import re
 import sys
-from urllib.parse import quote
+import xml.etree.ElementTree as ET
 
-
-def esc(text):
-    return (str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            .replace('"', "&quot;").replace("'", "&#39;"))
-
-
-def href(path):
-    return "/".join(quote(part, safe="") for part in path.split("/"))
+# The whole repository is checked out for an action, so the two actions can share code.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "minio-artifacts-index"))
+from run_index import esc, failure_message, go_reruns, href  # noqa: E402
 
 
 def link(path, text=None):
@@ -34,6 +30,76 @@ def list_files(root):
             if not name.startswith("."):
                 found.append(os.path.relpath(os.path.join(folder, name), root).replace(os.sep, "/"))
     return sorted(f for f in found if f != "index.html")
+
+
+def seconds(testcase):
+    return float((testcase.get("time") or "0").replace(",", ""))
+
+
+def junit_tests(root, files):
+    """Every test of the JUnit files as (group, name, state, seconds, message, output)."""
+    tests = []
+    for file in (f for f in files if f.endswith(".xml")):
+        try:
+            tree = ET.parse(os.path.join(root, file)).getroot()
+        except ET.ParseError as error:
+            print(f"Skipping invalid XML {file}: {error}", file=sys.stderr)
+            continue
+        retried, superseded = go_reruns(tree)
+        retried = {(t.get("classname"), t.get("name")) for t in retried}
+        # Node's own test runner writes tests outside any testsuite.
+        suites = [s for s in tree.iter() if s.find("testcase") is not None]
+        for suite in suites:
+            for t in suite.findall("testcase"):
+                if t in superseded:
+                    continue
+                # Go and Jest write a suite per package or file; RSpec writes one, with the file in classname.
+                group = (len(suites) > 1 and suite.get("name")) or suite.tag == "testsuite" and t.get("classname") \
+                    or suite.get("name") or file
+                problem = t.find("failure") if t.find("failure") is not None else t.find("error")
+                skipped = t.find("skipped")
+                state, message, output = "passed", "", ""
+                if skipped is not None:
+                    state, message = "skipped", skipped.get("message") or (skipped.text or "").strip()
+                elif problem is not None:
+                    state, message = "failed", failure_message(t, problem)
+                    output = (problem.text or "").strip()
+                elif (t.get("classname"), t.get("name")) in retried:
+                    state = "retried"
+                tests.append((group, (t.get("name") or "").strip(), state, seconds(t), message, output))
+    return tests
+
+
+def tests_section(tests):
+    if not tests:
+        return ""
+    groups = {}
+    for test in tests:
+        groups.setdefault(test[0], []).append(test)
+    # Go packages all start with the module path.
+    first, last = min(groups), max(groups)
+    same = next((i for i, (a, b) in enumerate(zip(first, last)) if a != b), len(first))
+    prefix = first[:same].rpartition("/")[0] + "/" if len(groups) > 1 else ""
+    order = {"failed": 0, "retried": 1, "skipped": 2, "passed": 3}
+    count = {state: sum(t[2] == state for t in tests) for state in order}
+    body = ""
+    # Groups with failures come first and open; so do failed tests in their group.
+    for group, items in sorted(groups.items(), key=lambda g: (all(t[2] != "failed" for t in g[1]), g[0])):
+        rows = ""
+        for _, name, state, time, message, output in sorted(items, key=lambda t: order[t[2]]):
+            note = f'<div class="msg">{esc(message)}</div>' if message else ""
+            if output and output != message:
+                note += f"<details><summary>Output</summary><pre>{esc(output)}</pre></details>"
+            rows += (f'<tr data-state="{state}"><td class="{state}">{state}</td><td>{esc(name)}{note}</td>'
+                     f"<td>{time:.2f}s</td></tr>\n")
+        failed = sum(t[2] == "failed" for t in items)
+        body += (f'<details class="group"{" open" if failed else ""}><summary>{esc(group[len(prefix):] if len(prefix) > 1 else group)} <small>{len(items)} tests'
+                 f'{f", <b class=failed>{failed} failed</b>" if failed else ""}, {sum(t[3] for t in items):.1f}s</small>'
+                 f"</summary><table>{rows}</table></details>\n")
+    options = "".join(f'<option value="{state}">{state} ({count[state]})</option>' for state in order if count[state])
+    return (f'<h2>Tests ({len(tests)})</h2>\n<p>{" · ".join(f"{count[s]} {s}" for s in order if count[s])}</p>\n'
+            f'<p><input id="find" type="search" placeholder="Find a test or package" aria-label="Find a test or package"> '
+            f'<select id="state" aria-label="State"><option value="">all states</option>{options}</select></p>\n{body}')
 
 
 def main():
@@ -72,16 +138,42 @@ def main():
   .fail{{border:1px solid #f1aeb5;background:#fff5f5;border-radius:6px;padding:12px;margin:12px 0}}
   .shots img{{max-width:320px;max-height:560px;margin:0 8px 8px 0;border:1px solid #d0d7de}}
   ul{{margin:4px 0;padding-left:20px}} a{{color:#0969da}} small{{font-weight:400;margin-left:8px}}
+  .group{{border-bottom:1px solid #d1d9e0;padding:6px 0}} summary{{cursor:pointer}} .group>summary{{font-weight:600;overflow-wrap:anywhere}}
+  table{{border-collapse:collapse;width:100%;margin:6px 0}} td{{padding:4px 8px;border-top:1px solid #eaeef2;vertical-align:top;overflow-wrap:anywhere}}
+  td:first-child,td:last-child{{width:70px;white-space:nowrap}} td:last-child{{text-align:right;color:#59636e}}
+  .passed{{color:#1a7f37}} .failed{{color:#cf222e;font-weight:600}} .retried{{color:#9a6700;font-weight:600}} .skipped{{color:#59636e}}
+  .msg,pre{{font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap}} pre{{background:#f6f8fa;padding:8px;margin:4px 0}}
+  #find{{width:320px;max-width:100%}} #find,#state{{font:inherit;padding:4px 8px}}
   .report{{width:100%;height:900px;border:1px solid #d0d7de;border-radius:6px}}
 </style></head><body>
 <h1>{esc(title)}</h1>
 <p>{esc(repo)} · run <a href="{esc(server)}/{esc(repo)}/actions/runs/{esc(run)}">{esc(run)}</a> · {esc(env("GITHUB_REF_NAME", ""))}</p>
-<h2>Failures ({len(groups)})</h2>
+<h2>Failure screenshots ({len(groups)})</h2>
 {failed_html if groups else "<p>No failure screenshots.</p>"}
+{tests_section(junit_tests(root, files))}
 {reports_html}
 <h2>All files ({len(files)})</h2>
 <ul>{"".join(f"<li>{link(f)}</li>" for f in files)}</ul>
 <script>
+  // Typing or picking a state keeps the matching tests and opens their groups.
+  const find = document.getElementById("find"), state = document.getElementById("state");
+  const filter = () => {{
+    const text = find.value.trim().toLowerCase(), active = text || state.value;
+    document.querySelectorAll(".group").forEach((group) => {{
+      const named = group.querySelector("summary").textContent.toLowerCase().includes(text);
+      let shown = 0;
+      group.querySelectorAll("tr").forEach((row) => {{
+        const keep = (!state.value || row.dataset.state === state.value) &&
+          (named || row.textContent.toLowerCase().includes(text));
+        row.hidden = !keep;
+        shown += keep;
+      }});
+      group.hidden = !shown;
+      group.open = active ? shown > 0 : !!group.querySelector('tr[data-state="failed"]');
+    }});
+  }};
+  if (find) {{ find.addEventListener("input", filter); state.addEventListener("change", filter); }}
+
   // Same origin, so each report frame can take the height of its content as features expand.
   // Reports such as Cucumber's fill 100vh, so the frame is collapsed before measuring or it could never shrink.
   const followed = new WeakSet();
