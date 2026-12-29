@@ -1,0 +1,35 @@
+name: MinIO artifacts
+description: Publish a directory to <repo>/<run>-<attempt>/ in the MINIO_ARTIFACTS_BUCKET bucket so reports, screenshots and logs open in a browser
+
+inputs:
+  path:
+    description: Local directory to publish
+    required: true
+  name:
+    description: Destination below the run folder, for example android-e2e/3
+    required: true
+  title:
+    description: Heading of the generated index.html
+    required: false
+    default: ""
+  failed:
+    description: "true when the job failed: adds a notice and a Summary link to the published page"
+    required: false
+    default: "false"
+
+outputs:
+  url:
+    description: Browser URL of the published index.html
+    value: ${{ steps.publish.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - id: publish
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_NAME: ${{ inputs.name }}
+        INPUT_TITLE: ${{ inputs.title }}
+        INPUT_FAILED: ${{ inputs.failed }}
+      run: "${GITHUB_ACTION_PATH}/publish.sh"

@@ -1,0 +1,190 @@
+name: Test github-action
+
+on:
+  push:
+    paths: ["github-action/**", ".github/workflows/test-github-action.yml"]
+
+permissions:
+  contents: read
+
+env:
+  # A throwaway MinIO started inside the job; these are not real credentials.
+  MINIO_ENDPOINT_URL: http://localhost:9000
+  MINIO_ARTIFACTS_BUCKET: artifacts
+  MINIO_BUCKET: cache
+  MINIO_ACCESS_KEY_ID: throwaway-user
+  MINIO_SECRET_ACCESS_KEY: throwaway-password
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 -m unittest discover -s github-action/tests -v
+
+  # The official container image is no longer public, so build the official source once for both jobs.
+  minio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: CGO_ENABLED=0 GOBIN="${PWD}" go install github.com/minio/minio@v0.0.0-20260212201848-7aac2a2c5b7c
+      - uses: actions/upload-artifact@v6
+        with:
+          name: minio
+          path: minio
+          retention-days: 1
+
+  end-to-end:
+    needs: minio
+    name: end-to-end (aws ${{ matrix.aws }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        aws: [v1, v2]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install AWS CLI v1
+        if: matrix.aws == 'v1'
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/aws1"
+          "${RUNNER_TEMP}/aws1/bin/pip" install --quiet "awscli<2"
+          mkdir -p "${RUNNER_TEMP}/bin"
+          ln -s "${RUNNER_TEMP}/aws1/bin/aws" "${RUNNER_TEMP}/bin/aws"
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+
+      - name: Check the AWS CLI version
+        run: |
+          aws --version
+          aws --version 2>&1 | grep "^aws-cli/$(echo '${{ matrix.aws }}' | tr -d v)\."
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: minio
+          path: ${{ runner.temp }}/minio
+
+      - name: Start MinIO
+        env:
+          AWS_ACCESS_KEY_ID: ${{ env.MINIO_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.MINIO_SECRET_ACCESS_KEY }}
+        run: |
+          chmod +x "${RUNNER_TEMP}/minio/minio"
+          MINIO_ROOT_USER="${MINIO_ACCESS_KEY_ID}" MINIO_ROOT_PASSWORD="${MINIO_SECRET_ACCESS_KEY}" \
+            nohup "${RUNNER_TEMP}/minio/minio" server "${RUNNER_TEMP}/minio-data" > "${RUNNER_TEMP}/minio.log" 2>&1 &
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost:9000/minio/health/ready
+          for bucket in artifacts cache; do aws --endpoint-url "${MINIO_ENDPOINT_URL}" s3 mb "s3://${bucket}"; done
+          aws --endpoint-url "${MINIO_ENDPOINT_URL}" s3api put-bucket-policy --bucket artifacts --policy \
+            '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},"Action":["s3:GetObject"],"Resource":["arn:aws:s3:::artifacts/*"]}]}'
+
+      - name: Restore an empty cache
+        id: miss
+        uses: ./github-action/minio-cache
+        with:
+          operation: restore
+          path: restored
+          key: demo/${{ github.sha }}
+
+      - name: Write real reports with failing tests
+        run: |
+          mkdir -p reports/{rspec,jest,go}-0 ruby jest go
+          # Ruby
+          gem install --silent --no-document --user-install rspec rspec_junit_formatter
+          printf 'RSpec.describe("Sum") { it("breaks") { expect(3).to eq(2) }; it("works") {} }\n' > ruby/a_spec.rb
+          "$(ruby -e 'print Gem.user_dir')/bin/rspec" ruby/a_spec.rb --format RspecJunitFormatter --out reports/rspec-0/rspec.xml \
+            --format html --out reports/rspec-0/rspec.html || true
+          # Node.js
+          (cd jest && npm init -y >/dev/null && npm install --silent jest jest-junit
+           printf 'test("adds", () => { expect(3).toBe(2) })\n' > a.test.js
+           JEST_JUNIT_OUTPUT_DIR=../reports/jest-0 npx jest --reporters=default --reporters=jest-junit || true)
+          # Go: TestFlaky passes on its second run, TestBroken never does.
+          (cd go && printf 'module a\n\ngo 1.21\n' > go.mod
+           cat > a_test.go <<'GO'
+          package a
+
+          import (
+          	"os"
+          	"testing"
+          )
+
+          func TestOK(t *testing.T)     {}
+          func TestBroken(t *testing.T) { t.Error("want 1 got 2") }
+          func TestFlaky(t *testing.T) {
+          	if _, err := os.Stat("ran"); err != nil {
+          		os.WriteFile("ran", nil, 0o644)
+          		t.Error("first attempt")
+          	}
+          }
+          GO
+           go run gotest.tools/gotestsum@latest --rerun-fails=2 --packages=./... --junitfile ../reports/go-0/junit.xml || true)
+          cat reports/go-0/junit.xml
+          ls -l reports/*/*
+
+      - name: Publish RSpec
+        id: rspec
+        uses: ./github-action/minio-artifacts
+        with:
+          path: reports/rspec-0
+          name: rspec/0
+          title: RSpec
+          failed: "true"
+      - name: Publish Jest
+        uses: ./github-action/minio-artifacts
+        with:
+          path: reports/jest-0
+          name: jest/0
+      - name: Publish Go
+        uses: ./github-action/minio-artifacts
+        with:
+          path: reports/go-0
+          name: go/0
+      - name: Publish the run page
+        id: index
+        uses: ./github-action/minio-artifacts-index
+        with:
+          reports: reports
+
+      - name: Check the pages as an anonymous visitor
+        run: |
+          curl -fsS "${{ steps.rspec.outputs.url }}" | grep -q 'rspec.html'
+          curl -fsS "${{ steps.index.outputs.url }}" -o run.html
+          sed -n '/<h2>Failed tests/,$p' run.html
+          for text in 'rspec/0/index.html' 'expected: 2' 'Expected: 2' 'want 1 got 2' 'TestFlaky' \
+            'Failed tests (3)' 'Retried, then passed'; do
+            grep -qF "${text}" run.html || { echo "::error::missing: ${text}"; exit 1; }
+          done
+          # The flaky test must not be among the failures.
+          ! sed -n '/<h2>Failed tests/,/<h2>Retried/p' run.html | grep -q TestFlaky
+
+      - name: Save the cache
+        uses: ./github-action/minio-cache
+        with:
+          operation: save
+          path: reports
+          key: demo/${{ github.sha }}
+
+      # By repository and commit, the way other repositories call it.
+      - name: Restore the cache through the published action
+        id: hit
+        uses: hungnm98/public-ci-script/github-action/minio-cache@8c24d5607505b2725e5a91028a6830ff48bc6d33
+        with:
+          operation: restore
+          path: restored
+          key: demo/${{ github.sha }}
+
+      - name: Check the cache
+        run: |
+          test "${{ steps.miss.outputs.cache-hit }}" = false
+          test "${{ steps.hit.outputs.cache-hit }}" = true
+          diff -r reports restored
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: run-page-aws-${{ matrix.aws }}
+          path: |
+            run.html
+            reports
+          retention-days: 7

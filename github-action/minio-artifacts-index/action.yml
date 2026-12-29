@@ -1,0 +1,22 @@
+name: MinIO artifacts index
+description: Publish the run-level index.html that links every page published by minio-artifacts, with JUnit totals and failed tests
+
+inputs:
+  reports:
+    description: Directory of downloaded GitHub artifacts, one folder each, holding JUnit XML; empty lists the pages without totals
+    required: false
+    default: ""
+
+outputs:
+  url:
+    description: Browser URL of the run-level index.html
+    value: ${{ steps.publish.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - id: publish
+      shell: bash
+      env:
+        INPUT_REPORTS: ${{ inputs.reports }}
+      run: "${GITHUB_ACTION_PATH}/publish.sh"
